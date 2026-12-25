@@ -185,7 +185,10 @@ function checkAllCoinsAndAlert() {
 
 function fetchLivePrice_(okxId, compactSym) {
   const endpoints = [];
-  if (compactSym.indexOf('XAG') === 0) {
+  if (compactSym.indexOf('GOLD') === 0 || compactSym.indexOf('XAU') === 0) {
+    endpoints.push({ url: 'https://api.gold-api.com/price/XAU', parse: (j) => Number(j.price) });
+    endpoints.push({ url: 'https://www.okx.com/api/v5/market/ticker?instId=XAUT-USDT', parse: (j) => Number(j.data[0].last) });
+  } else if (compactSym.indexOf('XAG') === 0 || compactSym.indexOf('SILVER') === 0) {
     endpoints.push({ url: 'https://api.gold-api.com/price/XAG', parse: (j) => Number(j.price) });
     endpoints.push({ url: 'https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=XAGUSDT', parse: (j) => Number(j.data[0].lastPrice) });
   } else if (compactSym.indexOf('WTI') === 0 || compactSym.indexOf('USOIL') === 0) {

@@ -862,6 +862,19 @@
 
       let pollTimer = null;
       let chartInstance = null;
+      let isFetchingPrices = false;
+      let isSyncingCloud = false;
+      let currentTab = 'live';
+
+      async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          return await fetch(url, Object.assign({}, options, { signal: ctrl.signal }));
+        } finally {
+          clearTimeout(tid);
+        }
+      }
 
       function loadState() {
         try {
@@ -912,6 +925,8 @@
           if (!silent) showToast('กรุณาวาง Google Apps Script Web App URL ก่อนครับ', 'warn');
           return false;
         }
+        if (isSyncingCloud) return false;
+        isSyncingCloud = true;
         updateSyncBadge('กำลังส่งขึ้น Cloud...', 'text-amber-300');
         try {
           const payload = {
@@ -927,11 +942,11 @@
               }
             }
           };
-          const res = await fetch(url, {
+          const res = await fetchWithTimeout(url, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify(payload)
-          });
+          }, 10000);
           const json = await res.json();
           if (json && json.ok) {
             state.cloud.lastSynced = formatTimeNow();
@@ -947,6 +962,8 @@
           updateSyncBadge('เชื่อมต่อ Cloud ไม่ได้', 'text-amber-300');
           if (!silent) showToast('ไม่สามารถเชื่อมต่อ Web App URL ได้ (ตรวจสอบ URL หรือเปิดผ่าน GitHub Pages)', 'warn');
           return false;
+        } finally {
+          isSyncingCloud = false;
         }
       }
 
@@ -959,7 +976,7 @@
         updateSyncBadge('กำลังดึงจาก Cloud...', 'text-amber-300');
         try {
           const sep = url.includes('?') ? '&' : '?';
-          const res = await fetch(`${url}${sep}action=get`, { cache: 'no-store' });
+          const res = await fetchWithTimeout(`${url}${sep}action=get`, { cache: 'no-store' }, 10000);
           const json = await res.json();
           if (json && json.ok && json.data && Array.isArray(json.data.coins) && json.data.coins.length) {
             state.coins = json.data.coins;
@@ -1171,7 +1188,25 @@
           }
         ];
 
-        if (base === 'XAG') {
+        if (base === 'GOLD' || base === 'XAU' || base === 'XAUT') {
+          sources.unshift(
+            {
+              name: 'Gold-API (XAU)',
+              url: 'https://api.gold-api.com/price/XAU',
+              parse: (d) => Number(d?.price)
+            },
+            {
+              name: 'OKX (XAUT-USDT)',
+              url: 'https://www.okx.com/api/v5/market/ticker?instId=XAUT-USDT',
+              parse: (d) => Number(d?.data?.[0]?.last)
+            },
+            {
+              name: 'Bybit (XAUTUSDT)',
+              url: 'https://api.bybit.com/v5/market/tickers?category=spot&symbol=XAUTUSDT',
+              parse: (d) => Number(d?.result?.list?.[0]?.lastPrice)
+            }
+          );
+        } else if (base === 'XAG' || base === 'SILVER') {
           sources.unshift({
             name: 'Gold-API (XAG)',
             url: 'https://api.gold-api.com/price/XAG',
@@ -1201,7 +1236,7 @@
 
         for (const src of sources) {
           try {
-            const res = await fetch(src.url, { cache: 'no-store' });
+            const res = await fetchWithTimeout(src.url, { cache: 'no-store' }, 3500);
             if (!res.ok) continue;
             const json = await res.json();
             const p = src.parse(json);
@@ -1220,23 +1255,29 @@
       }
 
       async function fetchAllCoinsPrices(forceActive = false) {
+        if (isFetchingPrices) return false;
+        isFetchingPrices = true;
         let updatedAny = false;
-        for (const coin of state.coins) {
-          if (coin.isSimulated && !forceActive) continue;
-          const result = await fetchPriceForSymbol(coin.symbol);
-          if (result) {
-            coin.livePrice = result.price;
-            coin.priceSource = result.source;
-            coin.isSimulated = false;
-            pushCoinHistory(coin.id, result.price);
-            updatedAny = true;
-            checkAndTriggerTelegramForCoin(coin);
-          } else if (!coin.isSimulated) {
-            coin.priceSource = 'ราคาล่าสุดในระบบ (Offline)';
-          }
+        try {
+          await Promise.all(state.coins.map(async (coin) => {
+            if (coin.isSimulated && !forceActive) return;
+            const result = await fetchPriceForSymbol(coin.symbol);
+            if (result) {
+              coin.livePrice = result.price;
+              coin.priceSource = result.source;
+              coin.isSimulated = false;
+              pushCoinHistory(coin.id, result.price);
+              updatedAny = true;
+              checkAndTriggerTelegramForCoin(coin);
+            } else if (!coin.isSimulated) {
+              coin.priceSource = 'ราคาล่าสุดในระบบ (Offline)';
+            }
+          }));
+          saveState(true);
+          renderAll();
+        } finally {
+          isFetchingPrices = false;
         }
-        saveState();
-        renderAll();
         return updatedAny;
       }
 
@@ -1490,7 +1531,10 @@ function checkAllCoinsAndAlert() {
 
 function fetchLivePrice_(okxId, compactSym) {
   const endpoints = [];
-  if (compactSym.indexOf('XAG') === 0) {
+  if (compactSym.indexOf('GOLD') === 0 || compactSym.indexOf('XAU') === 0) {
+    endpoints.push({ url: 'https://api.gold-api.com/price/XAU', parse: (j) => Number(j.price) });
+    endpoints.push({ url: 'https://www.okx.com/api/v5/market/ticker?instId=XAUT-USDT', parse: (j) => Number(j.data[0].last) });
+  } else if (compactSym.indexOf('XAG') === 0 || compactSym.indexOf('SILVER') === 0) {
     endpoints.push({ url: 'https://api.gold-api.com/price/XAG', parse: (j) => Number(j.price) });
     endpoints.push({ url: 'https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=XAGUSDT', parse: (j) => Number(j.data[0].lastPrice) });
   } else if (compactSym.indexOf('WTI') === 0 || compactSym.indexOf('USOIL') === 0) {
@@ -1808,7 +1852,7 @@ function sendTelegram_(htmlText) {
         document.getElementById('bar-buy-dist').textContent = `(${m.distToBuyPct.toFixed(2)}%)`;
         document.getElementById('bar-anchor-price').textContent = fmtNum(m.anchorPrice);
         document.getElementById('bar-sell-price').textContent = fmtNum(m.nextSellPrice);
-        document.getElementById('bar-sell-dist').textContent = `(+${m.distToSellPct.toFixed(2)}%)`;
+        document.getElementById('bar-sell-dist').textContent = `(${m.distToSellPct >= 0 ? '+' : ''}${m.distToSellPct.toFixed(2)}%)`;
 
         const span = Math.max(0.0001, m.nextSellPrice - m.nextBuyPrice);
         const curPosPct = Math.max(0, Math.min(100, ((m.livePrice - m.nextBuyPrice) / span) * 100));
@@ -1860,11 +1904,16 @@ function sendTelegram_(htmlText) {
         document.getElementById('lbl-target-value').textContent = coin.mode === 'rebalance' ? 'มูลค่าเป้าหมายถือครอง (USDT)' : 'ขนาดต่อไม้ (USDT)';
         document.getElementById('custom-anchor-wrap').classList.toggle('hidden', coin.anchorMode !== 'custom');
 
-        renderChart(coin, m);
-        renderLadders(coin, m);
-        renderTrades(m);
-        renderAlertLogs();
-        document.getElementById('gas-code-preview').textContent = generateAppsScript();
+        if (currentTab === 'live') {
+          renderChart(coin, m);
+        } else if (currentTab === 'ladder') {
+          renderLadders(coin, m);
+        } else if (currentTab === 'trades') {
+          renderTrades(m);
+        } else if (currentTab === 'telegram') {
+          renderAlertLogs();
+          document.getElementById('gas-code-preview').textContent = generateAppsScript();
+        }
       }
 
       function syncInputsFromActiveCoin() {
@@ -1897,6 +1946,7 @@ function sendTelegram_(htmlText) {
       }
 
       function switchTab(tabName) {
+        currentTab = tabName;
         document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
         const target = document.getElementById(`tab-${tabName}`);
         if (target) target.classList.remove('hidden');
@@ -1907,6 +1957,7 @@ function sendTelegram_(htmlText) {
           btn.classList.toggle('bg-slate-900/60', !active);
           btn.classList.toggle('text-slate-300', !active);
         });
+        renderAll();
       }
 
       function toggleAddCoinModal(show) {
@@ -2037,9 +2088,13 @@ function sendTelegram_(htmlText) {
           c.isSimulated = true;
           c.livePrice = Number(e.target.value) || c.livePrice;
           c.priceSource = 'โหมดจำลองราคา';
-          pushCoinHistory(c.id, c.livePrice);
+          const hist = historyByCoin[c.id] || [];
+          if (hist.length > 1) {
+            hist[hist.length - 1] = { time: formatTimeNow(), price: c.livePrice };
+          } else {
+            pushCoinHistory(c.id, c.livePrice);
+          }
           renderAll();
-          checkAndTriggerTelegramForCoin(c);
         });
 
         document.getElementById('manual-price-input').addEventListener('change', (e) => {
