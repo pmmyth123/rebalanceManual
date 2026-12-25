@@ -839,7 +839,7 @@
         pollIntervalSec: 10,
         coins: [createDefaultCoinXaut(), createDefaultCoinWti(), createDefaultCoinXag()],
         cloud: {
-          webAppUrl: '',
+          webAppUrl: 'https://script.google.com/macros/s/AKfycbxJYiKi_bczI2wT4dr8RckqibsHlPp0S20ilvM1SJEb3UVnMiId9BLSoHz9a-8PIy9X/exec',
           autoSync: true,
           lastSynced: ''
         },
@@ -874,7 +874,7 @@
             activeCoinId: activeExists ? parsed.activeCoinId : coins[0].id,
             pollIntervalSec: Number.isFinite(parsed.pollIntervalSec) ? parsed.pollIntervalSec : 10,
             coins,
-            cloud: Object.assign({}, defaultState.cloud, parsed.cloud || {}),
+            cloud: Object.assign({}, defaultState.cloud, parsed.cloud || {}, { webAppUrl: (parsed.cloud && parsed.cloud.webAppUrl) ? parsed.cloud.webAppUrl : defaultState.cloud.webAppUrl }),
             telegram: Object.assign({}, defaultState.telegram, parsed.telegram || {}, {
               lastSentByCoin: (parsed.telegram && parsed.telegram.lastSentByCoin) || {}
             }),
